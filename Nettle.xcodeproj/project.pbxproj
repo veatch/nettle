@@ -6,6 +6,10 @@
 	objectVersion = 77;
 	objects = {
 
+/* Begin PBXBuildFile section */
+		A100001230D0D9A90065FD3D /* NettleMonitor.appex in Embed App Extensions */ = {isa = PBXBuildFile; fileRef = A100000330D0D9A90065FD3D /* NettleMonitor.appex */; platformFilter = ios; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
+/* End PBXBuildFile section */
+
 /* Begin PBXContainerItemProxy section */
 		4F4C26F530D0D9A90065FD3D /* PBXContainerItemProxy */ = {
 			isa = PBXContainerItemProxy;
@@ -37,6 +41,7 @@
 			dstPath = "";
 			dstSubfolderSpec = 13;
 			files = (
+				A100001230D0D9A90065FD3D /* NettleMonitor.appex in Embed App Extensions */,
 			);
 			name = "Embed App Extensions";
 			runOnlyForDeploymentPostprocessing = 0;
@@ -49,6 +54,16 @@
 		4F4C26FE30D0D9A90065FD3D /* NettleUITests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = NettleUITests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
 		A100000330D0D9A90065FD3D /* NettleMonitor.appex */ = {isa = PBXFileReference; explicitFileType = "wrapper.app-extension"; includeInIndex = 0; path = NettleMonitor.appex; sourceTree = BUILT_PRODUCTS_DIR; };
 /* End PBXFileReference section */
+
+/* Begin PBXFileSystemSynchronizedBuildFileExceptionSet section */
+		A100001330D0D9A90065FD3D /* Exceptions for NettleMonitor */ = {
+			isa = PBXFileSystemSynchronizedBuildFileExceptionSet;
+			membershipExceptions = (
+				Info.plist,
+			);
+			target = A100000230D0D9A90065FD3D /* NettleMonitor */;
+		};
+/* End PBXFileSystemSynchronizedBuildFileExceptionSet section */
 
 /* Begin PBXFileSystemSynchronizedRootGroup section */
 		4F4C26E930D0D9A70065FD3D /* Nettle */ = {
@@ -68,6 +83,9 @@
 		};
 		A100000430D0D9A90065FD3D /* NettleMonitor */ = {
 			isa = PBXFileSystemSynchronizedRootGroup;
+			exceptions = (
+				A100001330D0D9A90065FD3D /* Exceptions for NettleMonitor */,
+			);
 			path = NettleMonitor;
 			sourceTree = "<group>";
 		};
@@ -653,11 +671,12 @@
 			buildSettings = {
 				CODE_SIGN_ENTITLEMENTS = NettleMonitor/NettleMonitor.entitlements;
 				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 1;
 				DEVELOPMENT_TEAM = EMC95DA6X4;
 				GENERATE_INFOPLIST_FILE = YES;
-				INFOPLIST_KEY_NSExtension_NSExtensionPointIdentifier = "com.apple.deviceactivity.monitor-extension";
-				INFOPLIST_KEY_NSExtension_NSExtensionPrincipalClass = "$(PRODUCT_MODULE_NAME).DeviceActivityMonitorExtension";
+				INFOPLIST_FILE = NettleMonitor/Info.plist;
 				IPHONEOS_DEPLOYMENT_TARGET = 26.2;
+				MARKETING_VERSION = 1.0;
 				PRODUCT_BUNDLE_IDENTIFIER = ch.veat.Nettle.NettleMonitor;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SDKROOT = iphoneos;
@@ -672,11 +691,12 @@
 			buildSettings = {
 				CODE_SIGN_ENTITLEMENTS = NettleMonitor/NettleMonitor.entitlements;
 				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 1;
 				DEVELOPMENT_TEAM = EMC95DA6X4;
 				GENERATE_INFOPLIST_FILE = YES;
-				INFOPLIST_KEY_NSExtension_NSExtensionPointIdentifier = "com.apple.deviceactivity.monitor-extension";
-				INFOPLIST_KEY_NSExtension_NSExtensionPrincipalClass = "$(PRODUCT_MODULE_NAME).DeviceActivityMonitorExtension";
+				INFOPLIST_FILE = NettleMonitor/Info.plist;
 				IPHONEOS_DEPLOYMENT_TARGET = 26.2;
+				MARKETING_VERSION = 1.0;
 				PRODUCT_BUNDLE_IDENTIFIER = ch.veat.Nettle.NettleMonitor;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SDKROOT = iphoneos;
