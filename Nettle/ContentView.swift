@@ -6,17 +6,21 @@ import UserNotifications
 
 private let monitorName = DeviceActivityName("instagram-one-minute")
 private let diagnosticGroup = "group.ch.veat.nettle"
+private let limitStoreName = ManagedSettingsStore.Name("daily-app-limit")
 
 struct ContentView: View {
     @Environment(\.scenePhase) private var scenePhase
     @State private var selection = FamilyActivitySelection()
     @State private var showingPicker = false
-    @State private var status = "Choose Instagram, then start the one-minute limit."
+    @State private var status = "Choose an app or website, then start the one-minute test."
     @State private var isMonitoring = false
+    @State private var hasActiveRestrictions = false
     @State private var authorizationStatus = "Checking…"
     @State private var notificationStatus = "Checking…"
     @State private var registeredStatus = "Checking…"
-    @State private var shieldStatus = "Checking…"
+    @State private var appShieldStatus = "Checking…"
+    @State private var websiteShieldStatus = "Checking…"
+    @State private var webContentFilterStatus = "Checking…"
     @State private var lastCallback = "No callback recorded"
     @State private var lastNotificationRequest = "No notification request recorded"
     @State private var lastStartAttempt = "No start attempt recorded"
@@ -30,19 +34,19 @@ struct ContentView: View {
                         .foregroundStyle(.tint)
 
                     VStack(spacing: 6) {
-                        Text("App time monitor")
+                        Text("App and website limits")
                             .font(.largeTitle.bold())
                         Text("A tiny Screen Time API demo")
                             .foregroundStyle(.secondary)
                     }
 
                     VStack(alignment: .leading, spacing: 12) {
-                        Label("Selected apps", systemImage: "app.badge")
+                        Label("Selection", systemImage: "app.badge")
                             .font(.headline)
-                        Text(selection.applicationTokens.isEmpty ? "No app selected" : "\(selection.applicationTokens.count) app selected")
+                        Text("Apps \(selection.applicationTokens.count) · Websites \(selection.webDomainTokens.count)")
                             .foregroundStyle(.secondary)
-                        Button("Choose Instagram") {
-                            Task { await authorizeAndChooseApp() }
+                        Button("Choose apps and websites") {
+                            Task { await authorizeAndShowPicker() }
                         }
                         .buttonStyle(.bordered)
                     }
@@ -58,7 +62,15 @@ struct ContentView: View {
                     }
                     .buttonStyle(.borderedProminent)
                     .controlSize(.large)
-                    .disabled(selection.applicationTokens.isEmpty)
+                    .disabled(selection.applicationTokens.isEmpty && selection.webDomainTokens.isEmpty)
+
+                    Button(action: unlock) {
+                        Label("Unlock", systemImage: "lock.open")
+                            .frame(maxWidth: .infinity)
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.large)
+                    .disabled(!hasActiveRestrictions)
 
                     Text(status)
                         .font(.footnote)
@@ -96,12 +108,14 @@ struct ContentView: View {
             diagnosticRow("Screen Time access", authorizationStatus)
             diagnosticRow("Notifications", notificationStatus)
             diagnosticRow("Monitor registered", registeredStatus)
-            diagnosticRow("App shield", shieldStatus)
+            diagnosticRow("App shield", appShieldStatus)
+            diagnosticRow("Website shield", websiteShieldStatus)
+            diagnosticRow("Web content filter", webContentFilterStatus)
             diagnosticRow("Last start attempt", lastStartAttempt)
             diagnosticRow("Threshold callback", lastCallback)
             diagnosticRow("Notification request", lastNotificationRequest)
 
-            Text("Leave Nettle and use the selected app until iOS shows the shield. Status refreshes every two seconds while Nettle is open.")
+            Text("Use the selected app or open the selected site in Safari. Status refreshes every two seconds while Nettle is open.")
                 .font(.caption)
                 .foregroundStyle(.secondary)
                 .padding(.top, 2)
@@ -124,7 +138,7 @@ struct ContentView: View {
     }
 
     @MainActor
-    private func authorizeAndChooseApp() async {
+    private func authorizeAndShowPicker() async {
         do {
             try await AuthorizationCenter.shared.requestAuthorization(for: .individual)
             await refreshDiagnostics()
@@ -138,7 +152,8 @@ struct ContentView: View {
     @MainActor
     private func startMonitoring() async {
         let applications = selection.applicationTokens
-        guard !applications.isEmpty else { return }
+        let webDomains = selection.webDomainTokens
+        guard !applications.isEmpty || !webDomains.isEmpty else { return }
 
         let defaults = UserDefaults(suiteName: diagnosticGroup)
         defaults?.set(Date().timeIntervalSince1970, forKey: "monitorStartAttempt")
@@ -151,14 +166,19 @@ struct ContentView: View {
                 intervalEnd: DateComponents(hour: 23, minute: 59),
                 repeats: true
             )
-            let event = DeviceActivityEvent(
-                applications: applications,
-                threshold: DateComponents(minute: 1)
-            )
-            let eventName = DeviceActivityEvent.Name("selected-app-one-minute-\(UUID().uuidString)")
-            try DeviceActivityCenter().startMonitoring(monitorName, during: schedule, events: [eventName: event])
+            let threshold = DateComponents(minute: 1)
+            var events: [DeviceActivityEvent.Name: DeviceActivityEvent] = [:]
+            if !applications.isEmpty {
+                let name = DeviceActivityEvent.Name("selected-app-one-minute-\(UUID().uuidString)")
+                events[name] = DeviceActivityEvent(applications: applications, threshold: threshold)
+            }
+            for domain in webDomains {
+                let name = DeviceActivityEvent.Name("selected-website-one-minute-\(UUID().uuidString)")
+                events[name] = DeviceActivityEvent(webDomains: [domain], threshold: threshold)
+            }
+            try DeviceActivityCenter().startMonitoring(monitorName, during: schedule, events: events)
             isMonitoring = true
-            status = "The limit is active. When the selected apps reach one minute of use, iOS will block them until the next daily window."
+            status = "The one-minute test is active. Anything that reaches its limit is blocked until the next daily window."
             defaults?.set("startMonitoring succeeded", forKey: "monitorStartResult")
             defaults?.synchronize()
 
@@ -176,7 +196,33 @@ struct ContentView: View {
     }
 
     @MainActor
+    private func unlock() {
+        ManagedSettingsStore(named: limitStoreName).clearAllSettings()
+        refreshRestrictionStatus()
+        status = "Nettle’s blocks are cleared. Restart the one-minute test to run it again today."
+    }
+
+    @MainActor
+    private func refreshRestrictionStatus() {
+        let limitStore = ManagedSettingsStore(named: limitStoreName)
+        let shieldedApps = limitStore.shield.applications?.count ?? 0
+        let shieldedWebsites = limitStore.shield.webDomains?.count ?? 0
+        let filteredWebsites: Int
+        if case let .specific(domains)? = limitStore.webContent.blockedByFilter {
+            filteredWebsites = domains.count
+        } else {
+            filteredWebsites = 0
+        }
+
+        appShieldStatus = shieldedApps == 0 ? "Inactive" : "Active (\(shieldedApps) selected)"
+        websiteShieldStatus = shieldedWebsites == 0 ? "Inactive" : "Active (\(shieldedWebsites) selected)"
+        webContentFilterStatus = filteredWebsites == 0 ? "Inactive" : "Active (\(filteredWebsites) selected)"
+        hasActiveRestrictions = shieldedApps > 0 || shieldedWebsites > 0 || filteredWebsites > 0
+    }
+
+    @MainActor
     private func refreshDiagnostics() async {
+        refreshRestrictionStatus()
         authorizationStatus = String(describing: AuthorizationCenter.shared.authorizationStatus)
 
         let notificationSettings = await UNUserNotificationCenter.current().notificationSettings()
@@ -186,9 +232,6 @@ struct ContentView: View {
         let registered = activities.contains { $0.rawValue == monitorName.rawValue }
         registeredStatus = registered ? "Yes (\(activities.count) total)" : "No (\(activities.count) total)"
         isMonitoring = registered
-
-        let shieldedCount = ManagedSettingsStore(named: .init("daily-app-limit")).shield.applications?.count ?? 0
-        shieldStatus = shieldedCount == 0 ? "Inactive" : "Active (\(shieldedCount) selected)"
 
         guard let defaults = UserDefaults(suiteName: diagnosticGroup) else {
             lastCallback = "App Group unavailable; shared diagnostics cannot be read"
