@@ -1,21 +1,22 @@
 import DeviceActivity
 import FamilyControls
+import ManagedSettings
 import SwiftUI
 import UserNotifications
 
 private let monitorName = DeviceActivityName("instagram-one-minute")
-private let eventName = DeviceActivityEvent.Name("selected-app-one-minute")
 private let diagnosticGroup = "group.ch.veat.nettle"
 
 struct ContentView: View {
     @Environment(\.scenePhase) private var scenePhase
     @State private var selection = FamilyActivitySelection()
     @State private var showingPicker = false
-    @State private var status = "Choose Instagram, then start the one-minute monitor."
+    @State private var status = "Choose Instagram, then start the one-minute limit."
     @State private var isMonitoring = false
     @State private var authorizationStatus = "Checking…"
     @State private var notificationStatus = "Checking…"
     @State private var registeredStatus = "Checking…"
+    @State private var shieldStatus = "Checking…"
     @State private var lastCallback = "No callback recorded"
     @State private var lastNotificationRequest = "No notification request recorded"
     @State private var lastStartAttempt = "No start attempt recorded"
@@ -95,11 +96,12 @@ struct ContentView: View {
             diagnosticRow("Screen Time access", authorizationStatus)
             diagnosticRow("Notifications", notificationStatus)
             diagnosticRow("Monitor registered", registeredStatus)
+            diagnosticRow("App shield", shieldStatus)
             diagnosticRow("Last start attempt", lastStartAttempt)
             diagnosticRow("Threshold callback", lastCallback)
             diagnosticRow("Notification request", lastNotificationRequest)
 
-            Text("Leave this screen, use the selected app for a full minute, then return here. Status refreshes every two seconds while Nettle is open.")
+            Text("Leave Nettle and use the selected app until iOS shows the shield. Status refreshes every two seconds while Nettle is open.")
                 .font(.caption)
                 .foregroundStyle(.secondary)
                 .padding(.top, 2)
@@ -135,54 +137,42 @@ struct ContentView: View {
 
     @MainActor
     private func startMonitoring() async {
+        let applications = selection.applicationTokens
+        guard !applications.isEmpty else { return }
+
         let defaults = UserDefaults(suiteName: diagnosticGroup)
         defaults?.set(Date().timeIntervalSince1970, forKey: "monitorStartAttempt")
-        defaults?.set("Start requested; checking notification permission", forKey: "monitorStartResult")
+        defaults?.set("Registering the one-minute limit", forKey: "monitorStartResult")
         defaults?.synchronize()
-        await refreshDiagnostics()
 
         do {
-            let notificationCenter = UNUserNotificationCenter.current()
-            let currentSettings = await notificationCenter.notificationSettings()
-            if currentSettings.authorizationStatus == .notDetermined {
-                let granted = try await notificationCenter.requestAuthorization(options: [.alert, .sound])
-                guard granted else {
-                    status = "Allow notifications in Settings to see the threshold event."
-                    defaults?.set("Start stopped: notification permission was denied", forKey: "monitorStartResult")
-                    defaults?.synchronize()
-                    await refreshDiagnostics()
-                    return
-                }
-            } else if currentSettings.authorizationStatus == .denied {
-                status = "Allow notifications in Settings to see the threshold event."
-                defaults?.set("Start stopped: notification permission is denied", forKey: "monitorStartResult")
-                defaults?.synchronize()
-                await refreshDiagnostics()
-                return
-            }
-
             let schedule = DeviceActivitySchedule(
                 intervalStart: DateComponents(hour: 0, minute: 0),
                 intervalEnd: DateComponents(hour: 23, minute: 59),
                 repeats: true
             )
             let event = DeviceActivityEvent(
-                applications: selection.applicationTokens,
+                applications: applications,
                 threshold: DateComponents(minute: 1)
             )
-            DeviceActivityCenter().stopMonitoring([monitorName])
+            let eventName = DeviceActivityEvent.Name("selected-app-one-minute-\(UUID().uuidString)")
             try DeviceActivityCenter().startMonitoring(monitorName, during: schedule, events: [eventName: event])
             isMonitoring = true
-            status = "Monitor restarted. Use the selected app for one minute, then return to check Debug status."
+            status = "The limit is active. When the selected apps reach one minute of use, iOS will block them until the next daily window."
             defaults?.set("startMonitoring succeeded", forKey: "monitorStartResult")
             defaults?.synchronize()
-            await refreshDiagnostics()
+
+            let notificationCenter = UNUserNotificationCenter.current()
+            let settings = await notificationCenter.notificationSettings()
+            if settings.authorizationStatus == .notDetermined {
+                _ = try? await notificationCenter.requestAuthorization(options: [.alert, .sound])
+            }
         } catch {
             status = "Could not start monitoring: \(error.localizedDescription)"
             defaults?.set("startMonitoring failed: \(error.localizedDescription)", forKey: "monitorStartResult")
             defaults?.synchronize()
-            await refreshDiagnostics()
         }
+        await refreshDiagnostics()
     }
 
     @MainActor
@@ -196,6 +186,9 @@ struct ContentView: View {
         let registered = activities.contains { $0.rawValue == monitorName.rawValue }
         registeredStatus = registered ? "Yes (\(activities.count) total)" : "No (\(activities.count) total)"
         isMonitoring = registered
+
+        let shieldedCount = ManagedSettingsStore(named: .init("daily-app-limit")).shield.applications?.count ?? 0
+        shieldStatus = shieldedCount == 0 ? "Inactive" : "Active (\(shieldedCount) selected)"
 
         guard let defaults = UserDefaults(suiteName: diagnosticGroup) else {
             lastCallback = "App Group unavailable; shared diagnostics cannot be read"
