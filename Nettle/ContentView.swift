@@ -7,12 +7,15 @@ import UserNotifications
 private let monitorName = DeviceActivityName("instagram-one-minute")
 private let diagnosticGroup = "group.ch.veat.nettle"
 private let limitStoreName = ManagedSettingsStore.Name("daily-app-limit")
+private let enabledSelectionKey = "enabledDailyLimitSelection"
+private let dailyLimitMinutes = 5
+private let activeLimitStatus = "The \(dailyLimitMinutes)-minute limit is active and resets automatically each day."
 
 struct ContentView: View {
     @Environment(\.scenePhase) private var scenePhase
     @State private var selection = FamilyActivitySelection()
     @State private var showingPicker = false
-    @State private var status = "Choose an app or website, then start the one-minute test."
+    @State private var status = "Choose an app or website, then start the \(dailyLimitMinutes)-minute daily limit."
     @State private var isMonitoring = false
     @State private var hasActiveRestrictions = false
     @State private var authorizationStatus = "Checking…"
@@ -33,12 +36,8 @@ struct ContentView: View {
                         .font(.system(size: 48, weight: .medium))
                         .foregroundStyle(.tint)
 
-                    VStack(spacing: 6) {
-                        Text("App and website limits")
-                            .font(.largeTitle.bold())
-                        Text("A tiny Screen Time API demo")
-                            .foregroundStyle(.secondary)
-                    }
+                    Text("App and website limits")
+                        .font(.largeTitle.bold())
 
                     VStack(alignment: .leading, spacing: 12) {
                         Label("Selection", systemImage: "app.badge")
@@ -57,12 +56,12 @@ struct ContentView: View {
                     Button {
                         Task { await startMonitoring() }
                     } label: {
-                        Label(isMonitoring ? "Restart 1-minute test" : "Start 1-minute test", systemImage: "play.fill")
+                        Label(isMonitoring ? "Restart daily limit" : "Start daily limit", systemImage: "play.fill")
                             .frame(maxWidth: .infinity)
                     }
                     .buttonStyle(.borderedProminent)
                     .controlSize(.large)
-                    .disabled(selection.applicationTokens.isEmpty && selection.webDomainTokens.isEmpty)
+                    .disabled(!hasSelectedTargets)
 
                     Button(action: unlock) {
                         Label("Unlock", systemImage: "lock.open")
@@ -86,6 +85,7 @@ struct ContentView: View {
             .navigationBarTitleDisplayMode(.inline)
             .familyActivityPicker(isPresented: $showingPicker, selection: $selection)
             .task {
+                restoreDailyLimit()
                 await refreshDiagnostics()
                 while !Task.isCancelled {
                     try? await Task.sleep(for: .seconds(2))
@@ -98,6 +98,10 @@ struct ContentView: View {
                 }
             }
         }
+    }
+
+    private var hasSelectedTargets: Bool {
+        !selection.applicationTokens.isEmpty || !selection.webDomainTokens.isEmpty
     }
 
     private var diagnosticsPanel: some View {
@@ -151,34 +155,15 @@ struct ContentView: View {
 
     @MainActor
     private func startMonitoring() async {
-        let applications = selection.applicationTokens
-        let webDomains = selection.webDomainTokens
-        guard !applications.isEmpty || !webDomains.isEmpty else { return }
+        guard hasSelectedTargets else { return }
 
         let defaults = UserDefaults(suiteName: diagnosticGroup)
         defaults?.set(Date().timeIntervalSince1970, forKey: "monitorStartAttempt")
-        defaults?.set("Registering the one-minute limit", forKey: "monitorStartResult")
+        defaults?.set("Registering the \(dailyLimitMinutes)-minute daily limit", forKey: "monitorStartResult")
         defaults?.synchronize()
 
         do {
-            let schedule = DeviceActivitySchedule(
-                intervalStart: DateComponents(hour: 0, minute: 0),
-                intervalEnd: DateComponents(hour: 23, minute: 59),
-                repeats: true
-            )
-            let threshold = DateComponents(minute: 1)
-            var events: [DeviceActivityEvent.Name: DeviceActivityEvent] = [:]
-            if !applications.isEmpty {
-                let name = DeviceActivityEvent.Name("selected-app-one-minute-\(UUID().uuidString)")
-                events[name] = DeviceActivityEvent(applications: applications, threshold: threshold)
-            }
-            for domain in webDomains {
-                let name = DeviceActivityEvent.Name("selected-website-one-minute-\(UUID().uuidString)")
-                events[name] = DeviceActivityEvent(webDomains: [domain], threshold: threshold)
-            }
-            try DeviceActivityCenter().startMonitoring(monitorName, during: schedule, events: events)
-            isMonitoring = true
-            status = "The one-minute test is active. Anything that reaches its limit is blocked until the next daily window."
+            try enableDailyLimit(using: DeviceActivityCenter())
             defaults?.set("startMonitoring succeeded", forKey: "monitorStartResult")
             defaults?.synchronize()
 
@@ -196,10 +181,77 @@ struct ContentView: View {
     }
 
     @MainActor
+    private func restoreDailyLimit() {
+        let savedSelection = UserDefaults.standard.data(forKey: enabledSelectionKey).flatMap {
+            try? JSONDecoder().decode(FamilyActivitySelection.self, from: $0)
+        }
+        if let savedSelection {
+            selection = savedSelection
+        }
+        guard AuthorizationCenter.shared.authorizationStatus == .approved else { return }
+
+        let center = DeviceActivityCenter()
+        let events = center.events(for: monitorName)
+        if !events.isEmpty {
+            var registeredSelection = FamilyActivitySelection()
+            for (name, event) in events {
+                if name.rawValue.hasPrefix("selected-website-") {
+                    registeredSelection.webDomainTokens.formUnion(event.webDomains)
+                } else {
+                    registeredSelection.applicationTokens.formUnion(event.applications)
+                }
+            }
+            if selection.applicationTokens != registeredSelection.applicationTokens ||
+                selection.webDomainTokens != registeredSelection.webDomainTokens {
+                selection = registeredSelection
+            }
+        }
+        guard hasSelectedTargets else { return }
+
+        do {
+            if events.isEmpty || events.values.contains(where: { $0.threshold.minute != dailyLimitMinutes }) {
+                try enableDailyLimit(using: center)
+            } else {
+                if savedSelection != selection {
+                    let data = try JSONEncoder().encode(selection)
+                    UserDefaults.standard.set(data, forKey: enabledSelectionKey)
+                }
+                status = activeLimitStatus
+            }
+        } catch {
+            status = "Could not restore the daily limit: \(error.localizedDescription)"
+        }
+    }
+
+    @MainActor
+    private func enableDailyLimit(using center: DeviceActivityCenter) throws {
+        let data = try JSONEncoder().encode(selection)
+        let schedule = DeviceActivitySchedule(
+            intervalStart: DateComponents(hour: 0, minute: 0),
+            intervalEnd: DateComponents(hour: 23, minute: 59, second: 59),
+            repeats: true
+        )
+        let threshold = DateComponents(minute: dailyLimitMinutes)
+        var events: [DeviceActivityEvent.Name: DeviceActivityEvent] = [:]
+        if !selection.applicationTokens.isEmpty {
+            let name = DeviceActivityEvent.Name("selected-app-daily-\(UUID().uuidString)")
+            events[name] = DeviceActivityEvent(applications: selection.applicationTokens, threshold: threshold)
+        }
+        for domain in selection.webDomainTokens {
+            let name = DeviceActivityEvent.Name("selected-website-daily-\(UUID().uuidString)")
+            events[name] = DeviceActivityEvent(webDomains: [domain], threshold: threshold)
+        }
+        try center.startMonitoring(monitorName, during: schedule, events: events)
+        UserDefaults.standard.set(data, forKey: enabledSelectionKey)
+        isMonitoring = true
+        status = activeLimitStatus
+    }
+
+    @MainActor
     private func unlock() {
         ManagedSettingsStore(named: limitStoreName).clearAllSettings()
         refreshRestrictionStatus()
-        status = "Nettle’s blocks are cleared. Restart the one-minute test to run it again today."
+        status = "Nettle’s blocks are cleared. The daily limit resets tomorrow, or you can restart it now."
     }
 
     @MainActor

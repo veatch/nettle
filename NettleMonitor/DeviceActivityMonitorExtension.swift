@@ -39,7 +39,7 @@ final class DeviceActivityMonitorExtension: DeviceActivityMonitor {
         defaults?.set(event.rawValue, forKey: "thresholdEvent")
         defaults?.synchronize()
 
-        let isWebsite = event.rawValue.hasPrefix("selected-website-one-minute-")
+        let isWebsite = event.rawValue.hasPrefix("selected-website-")
         guard activity == monitorName,
               let limit = DeviceActivityCenter().events(for: activity)[event],
               isWebsite ? !limit.webDomains.isEmpty : !limit.applications.isEmpty else {
@@ -68,9 +68,9 @@ final class DeviceActivityMonitorExtension: DeviceActivityMonitor {
         }
 
         let content = UNMutableNotificationContent()
-        content.title = isWebsite ? "Website limit reached" : "One-minute limit reached"
+        content.title = isWebsite ? "Website limit reached" : "App limit reached"
         content.body = isWebsite
-            ? "Your selected website reached one minute of use and is blocked until the next daily window."
+            ? "Your selected website reached its daily limit and is blocked until the next daily window."
             : "iOS has blocked your selected apps until the next daily window."
         content.sound = .default
 
