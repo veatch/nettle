@@ -8,14 +8,16 @@ private let monitorName = DeviceActivityName("instagram-one-minute")
 private let diagnosticGroup = "group.ch.veat.nettle"
 private let limitStoreName = ManagedSettingsStore.Name("daily-app-limit")
 private let enabledSelectionKey = "enabledDailyLimitSelection"
-private let dailyLimitMinutes = 5
-private let activeLimitStatus = "The \(dailyLimitMinutes)-minute limit is active and resets automatically each day."
+private let enabledLimitMinutesKey = "enabledDailyLimitMinutes"
+private let defaultDailyLimitMinutes = 5
+private let dailyLimitRange = 1...120
 
 struct ContentView: View {
     @Environment(\.scenePhase) private var scenePhase
     @State private var selection = FamilyActivitySelection()
     @State private var showingPicker = false
-    @State private var status = "Choose an app or website, then start the \(dailyLimitMinutes)-minute daily limit."
+    @State private var dailyLimitMinutes = defaultDailyLimitMinutes
+    @State private var status = "Choose an app or website and a duration, then start the daily limit."
     @State private var isMonitoring = false
     @State private var hasActiveRestrictions = false
     @State private var authorizationStatus = "Checking…"
@@ -48,6 +50,24 @@ struct ContentView: View {
                             Task { await authorizeAndShowPicker() }
                         }
                         .buttonStyle(.bordered)
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(18)
+                    .background(.thinMaterial, in: RoundedRectangle(cornerRadius: 18))
+
+                    VStack(alignment: .leading, spacing: 8) {
+                        Label("Daily limit", systemImage: "timer")
+                            .font(.headline)
+
+                        Picker("Daily limit in minutes", selection: $dailyLimitMinutes) {
+                            ForEach(dailyLimitRange, id: \.self) { minutes in
+                                Text("\(minutes) min")
+                                    .tag(minutes)
+                            }
+                        }
+                        .pickerStyle(.wheel)
+                        .frame(height: 120)
+                        .clipped()
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .padding(18)
@@ -102,6 +122,14 @@ struct ContentView: View {
 
     private var hasSelectedTargets: Bool {
         !selection.applicationTokens.isEmpty || !selection.webDomainTokens.isEmpty
+    }
+
+    private var dailyLimitThreshold: DateComponents {
+        DateComponents(hour: dailyLimitMinutes / 60, minute: dailyLimitMinutes % 60)
+    }
+
+    private var activeLimitStatus: String {
+        "The \(dailyLimitMinutes)-minute limit is active and resets automatically each day."
     }
 
     private var diagnosticsPanel: some View {
@@ -164,7 +192,7 @@ struct ContentView: View {
 
         do {
             try enableDailyLimit(using: DeviceActivityCenter())
-            defaults?.set("startMonitoring succeeded", forKey: "monitorStartResult")
+            defaults?.set("Started the \(dailyLimitMinutes)-minute daily limit", forKey: "monitorStartResult")
             defaults?.synchronize()
 
             let notificationCenter = UNUserNotificationCenter.current()
@@ -182,7 +210,11 @@ struct ContentView: View {
 
     @MainActor
     private func restoreDailyLimit() {
-        let savedSelection = UserDefaults.standard.data(forKey: enabledSelectionKey).flatMap {
+        let defaults = UserDefaults.standard
+        let savedMinutes = defaults.integer(forKey: enabledLimitMinutesKey)
+        dailyLimitMinutes = dailyLimitRange.contains(savedMinutes) ? savedMinutes : defaultDailyLimitMinutes
+
+        let savedSelection = defaults.data(forKey: enabledSelectionKey).flatMap {
             try? JSONDecoder().decode(FamilyActivitySelection.self, from: $0)
         }
         if let savedSelection {
@@ -209,12 +241,17 @@ struct ContentView: View {
         guard hasSelectedTargets else { return }
 
         do {
-            if events.isEmpty || events.values.contains(where: { $0.threshold.minute != dailyLimitMinutes }) {
+            let threshold = dailyLimitThreshold
+            let matchesSavedLimit = events.values.allSatisfy { event in
+                (event.threshold.hour ?? 0) == threshold.hour &&
+                    (event.threshold.minute ?? 0) == threshold.minute
+            }
+            if events.isEmpty || !matchesSavedLimit {
                 try enableDailyLimit(using: center)
             } else {
                 if savedSelection != selection {
                     let data = try JSONEncoder().encode(selection)
-                    UserDefaults.standard.set(data, forKey: enabledSelectionKey)
+                    defaults.set(data, forKey: enabledSelectionKey)
                 }
                 status = activeLimitStatus
             }
@@ -231,7 +268,7 @@ struct ContentView: View {
             intervalEnd: DateComponents(hour: 23, minute: 59, second: 59),
             repeats: true
         )
-        let threshold = DateComponents(minute: dailyLimitMinutes)
+        let threshold = dailyLimitThreshold
         var events: [DeviceActivityEvent.Name: DeviceActivityEvent] = [:]
         if !selection.applicationTokens.isEmpty {
             let name = DeviceActivityEvent.Name("selected-app-daily-\(UUID().uuidString)")
@@ -243,6 +280,7 @@ struct ContentView: View {
         }
         try center.startMonitoring(monitorName, during: schedule, events: events)
         UserDefaults.standard.set(data, forKey: enabledSelectionKey)
+        UserDefaults.standard.set(dailyLimitMinutes, forKey: enabledLimitMinutesKey)
         isMonitoring = true
         status = activeLimitStatus
     }
